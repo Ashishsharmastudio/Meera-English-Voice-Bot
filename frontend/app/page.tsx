@@ -10,15 +10,14 @@ export default function Home() {
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const pcClientRef = useRef<any>(null);
 
-  const baseUrl =
-    process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
-  const wsUrl = baseUrl.replace(/^http/, "ws") + "/ws/voice";
+  const baseUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
 
   async function connect() {
     console.clear();
     setStatus("connecting…");
     try {
       console.log("[CLIENT] creating PipecatClient + SmallWebRTCTransport");
+      
       const pcClient = new PipecatClient({
         transport: new SmallWebRTCTransport({
           iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
@@ -33,15 +32,16 @@ export default function Home() {
           onDisconnected: () => {
             console.log("[CALLBACK] disconnected");
             setStatus("disconnected");
+            pcClientRef.current = null;
           },
           onTrackStarted: (track: MediaStreamTrack, participant: any) => {
             console.log("[CALLBACK] onTrackStarted", track.kind);
             if (participant.local || track.kind !== "audio") return;
             if (audioRef.current) {
               audioRef.current.srcObject = new MediaStream([track]);
-              audioRef.current.play().catch((e) =>
-                console.warn("[AUDIO PLAY ERROR]", e)
-              );
+              audioRef.current
+                .play()
+                .catch((e) => console.warn("[AUDIO PLAY ERROR]", e));
             }
           },
           onError: (err: any) => {
@@ -51,20 +51,38 @@ export default function Home() {
         },
       });
 
-      console.log("[CLIENT] connecting via WebSocket", wsUrl);
-      await pcClient.connect({ webrtcUrl: wsUrl });
+      const endpointUrl = `${baseUrl}/api/start`;
+      console.log("[CLIENT] starting bot and connecting via endpoint", endpointUrl);
+      
+      await pcClient.startBotAndConnect({
+        endpoint: endpointUrl,
+      });
 
       pcClientRef.current = pcClient;
+      console.log("[CLIENT] connection established");
       setStatus("connected ✅");
     } catch (e: any) {
       console.error("[CLIENT ERROR]", e);
-      setStatus("failed: " + e.message);
+      setStatus("failed: " + (e?.message || "unknown"));
+    }
+  }
+
+  async function disconnect() {
+    if (!pcClientRef.current) return;
+    console.log("[CLIENT] disconnecting");
+    try {
+      await pcClientRef.current.disconnect();
+      pcClientRef.current = null;
+      setStatus("disconnected");
+    } catch (e: any) {
+      console.error("[CLIENT] disconnect error", e);
     }
   }
 
   async function toggleMic() {
     if (!pcClientRef.current) return;
-    const newState = !pcClientRef.current.getMicEnabled();
+    const newState = !micEnabled;
+    console.log("[CLIENT] toggling mic, newState:", newState);
     await pcClientRef.current.setMicEnabled(newState);
     setMicEnabled(newState);
     console.log("[MIC]", newState ? "enabled" : "disabled");
@@ -101,13 +119,25 @@ export default function Home() {
           </button>
 
           <button
+            onClick={disconnect}
+            disabled={!status.includes("connected")}
+            className={`px-6 py-3 rounded-lg font-semibold transition ${
+              status.includes("connected")
+                ? "bg-red-600 hover:bg-red-700"
+                : "bg-gray-500/40 cursor-not-allowed"
+            }`}
+          >
+            Disconnect
+          </button>
+
+          <button
             onClick={toggleMic}
             disabled={!status.includes("connected")}
             className={`px-6 py-3 rounded-lg font-semibold transition ${
               status.includes("connected")
                 ? micEnabled
-                  ? "bg-red-600 hover:bg-red-700"
-                  : "bg-yellow-500 hover:bg-yellow-600"
+                  ? "bg-yellow-600 hover:bg-yellow-700"
+                  : "bg-blue-500 hover:bg-blue-600"
                 : "bg-gray-500/40 cursor-not-allowed"
             }`}
           >
