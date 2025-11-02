@@ -1,64 +1,51 @@
+# app/main.py
+
 import asyncio
 from typing import Dict
 
-from fastapi import FastAPI, Request, HTTPException
-from fastapi.responses import JSONResponse, HTMLResponse
-from fastapi.staticfiles import StaticFiles
-from fastapi.templating import Jinja2Templates
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Request
+from fastapi.responses import HTMLResponse
 
 from .config import settings
 from .pipeline import MeeraBot
 
-# Import shim for SmallWebRTCConnection (handles version differences)
-try:
-    from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection
-except ImportError:
-    from pipecat.transports.network.small_webrtc import SmallWebRTCConnection  # type: ignore
-
-# Validate environment keys
 settings.validate()
 
-# FastAPI setup
-app = FastAPI(title="Meera — English-only (Pipecat WebRTC)")
-app.mount("/static", StaticFiles(directory="app/static"), name="static")
-templates = Jinja2Templates(directory="app/templates")
+app = FastAPI(title="Meera — English-only (RTVI WebSocket)")
 
-# Store active WebRTC sessions
+# NOTE: Removed static files mounting since `app/static` directory no longer exists
+
 SESSIONS: Dict[str, Dict] = {}
-
 
 @app.get("/", response_class=HTMLResponse)
 async def index(request: Request):
-    """Serve the main frontend."""
     print("[SERVER] GET / — serving index.html")
-    return templates.TemplateResponse("index.html", {"request": request})
+    # If you no longer serve templates, you may redirect or serve a minimal HTML
+    return HTMLResponse("<html><body><h1>Meera Voice Bot</h1></body></html>")
 
+@app.websocket("/ws/voice")
+async def websocket_voice(websocket: WebSocket):
+    await websocket.accept()
+    client_id = str(id(websocket))
+    print(f"[SERVER] WebSocket /ws/voice accepted — client_id={client_id}")
 
-@app.post("/api/offer")
-async def offer(payload: Dict):
-    """
-    Handle WebRTC offer from the browser.
-    1. Receive SDP offer
-    2. Initialize SmallWebRTCConnection
-    3. Build Meera pipeline (STT → Gemini → TTS)
-    4. Return SDP answer
-    """
-    print("\n[SERVER] === /api/offer called ===")
-    print("[SERVER] Received keys:", list(payload.keys()))
+    # Import connection based on version
+    try:
+        from pipecat.transports.network.webrtc_connection import SmallWebRTCConnection
+    except ImportError:
+        from pipecat.transports.smallwebrtc.connection import SmallWebRTCConnection  # fallback
 
-    sdp = payload.get("sdp")
-    typ = payload.get("type", "offer")
+    # Initialize connection with default ICE servers
+    conn = SmallWebRTCConnection(ice_servers=["stun:stun.l.google.com:19302"])
+    try:
+        await conn.connect()
+    except Exception as exc:
+        print("[SERVER] Error during connection connect:", exc)
+        await websocket.close()
+        return
 
-    if not sdp:
-        print("[SERVER][ERROR] Missing SDP in payload")
-        raise HTTPException(status_code=400, detail="Missing SDP")
+    print("[SERVER] Transport/connection initialized via WebSocket")
 
-    # Create a new WebRTC connection
-    conn = SmallWebRTCConnection()
-    await conn.initialize(sdp=sdp, type=typ)
-    print("[SERVER] WebRTC connection initialized")
-
-    # Build Meera pipeline
     bot = MeeraBot(
         google_api_key=settings.google_api_key,
         sarvam_api_key=settings.sarvam_api_key,
@@ -66,22 +53,24 @@ async def offer(payload: Dict):
         tts_speaker=settings.tts_speaker,
         sarvam_tts_model=settings.sarvam_tts_model,
     )
-
     pipeline = bot.build_pipeline(conn)
-    print("[SERVER] Pipeline built successfully")
+    print("[SERVER] Pipeline built")
 
-    # Run pipeline asynchronously
-    asyncio.create_task(bot.run(pipeline))
-    print("[SERVER] Pipeline execution task started")
+    task = asyncio.create_task(bot.run(pipeline))
+    print(f"[SERVER] Pipeline execution task started for client_id={client_id}")
 
-    # Return the SDP answer to the client
-    answer = conn.get_answer()
-    if not answer:
-        print("[SERVER][ERROR] No SDP answer generated")
-        raise HTTPException(status_code=500, detail="No answer generated")
+    SESSIONS[client_id] = {"conn": conn, "task": task}
 
-    SESSIONS[answer.get("pc_id", "unknown")] = {"conn": conn}
-    print("[SERVER] Returning answer for pc_id:", answer.get("pc_id", "unknown"))
-    print("[SERVER] === /api/offer complete ===\n")
-
-    return JSONResponse(answer)
+    try:
+        while True:
+            await websocket.receive_text()  # keep alive
+    except WebSocketDisconnect:
+        print(f"[SERVER] Client {client_id} disconnected")
+    finally:
+        try:
+            await conn.disconnect()
+        except Exception:
+            pass
+        task.cancel()
+        SESSIONS.pop(client_id, None)
+        print(f"[SERVER] Cleaned up session {client_id}")

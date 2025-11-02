@@ -4,12 +4,6 @@ import { useRef, useState } from "react";
 import { PipecatClient } from "@pipecat-ai/client-js";
 import { SmallWebRTCTransport } from "@pipecat-ai/small-webrtc-transport";
 
-interface Offer {
-  sdp: string;
-  type: string;
-  [key: string]: any;
-}
-
 export default function Home() {
   const [status, setStatus] = useState("idle");
   const [micEnabled, setMicEnabled] = useState(true);
@@ -18,26 +12,14 @@ export default function Home() {
 
   const baseUrl =
     process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
-
-  async function postJSON(url: string, body: object): Promise<any> {
-    const resp = await fetch(url, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
-    });
-    const data = await resp.json().catch(() => ({}));
-    console.log("[HTTP]", url, resp.status, data);
-    return data;
-  }
+  const wsUrl = baseUrl.replace(/^http/, "ws") + "/ws/voice";
 
   async function connect() {
     console.clear();
     setStatus("connecting…");
     try {
-      console.log("[CLIENT] creating PipecatClient + SmallWebRTCTransport (TSX)");
-
-      // ✅ FIX 1: proper RTCIceServer object
-      const pcClient: any = new PipecatClient({
+      console.log("[CLIENT] creating PipecatClient + SmallWebRTCTransport");
+      const pcClient = new PipecatClient({
         transport: new SmallWebRTCTransport({
           iceServers: [{ urls: "stun:stun.l.google.com:19302" }],
         }),
@@ -57,12 +39,11 @@ export default function Home() {
             if (participant.local || track.kind !== "audio") return;
             if (audioRef.current) {
               audioRef.current.srcObject = new MediaStream([track]);
-              audioRef.current
-                .play()
-                .catch((e) => console.warn("[AUDIO PLAY ERROR]", e));
+              audioRef.current.play().catch((e) =>
+                console.warn("[AUDIO PLAY ERROR]", e)
+              );
             }
           },
-          // ✅ FIX 2: relax type to any
           onError: (err: any) => {
             console.error("[CALLBACK] error", err);
             setStatus("error: " + (err?.message || "unknown"));
@@ -70,17 +51,8 @@ export default function Home() {
         },
       });
 
-      console.log("[CLIENT] generating offer…");
-      // ✅ FIX 3: cast to any for JS SDK methods
-      const offer: Offer = await (pcClient as any).createOffer();
-
-      console.log("[CLIENT] sending offer to backend", baseUrl);
-      const answer = await postJSON(`${baseUrl}/api/offer`, offer);
-
-      if (!answer?.sdp) throw new Error("Invalid answer from server");
-
-      console.log("[CLIENT] setting remote description");
-      await (pcClient as any).setRemoteDescription(answer);
+      console.log("[CLIENT] connecting via WebSocket", wsUrl);
+      await pcClient.connect({ webrtcUrl: wsUrl });
 
       pcClientRef.current = pcClient;
       setStatus("connected ✅");
@@ -99,23 +71,56 @@ export default function Home() {
   }
 
   return (
-    <main style={{ padding: 24, fontFamily: "system-ui" }}>
-      <h1>Meera — English-only CPA Intro</h1>
-      <p>
-        Click connect, allow mic, and speak. Meera is brief and tries to schedule a call.
-      </p>
+    <main
+      className="min-h-screen bg-cover bg-center flex items-center justify-center text-white"
+      style={{
+        backgroundImage:
+          "url('https://images.unsplash.com/photo-1504674900247-0877df9cc836?auto=format&fit=crop&w=1600&q=80')",
+      }}
+    >
+      <div className="bg-black/60 backdrop-blur-md rounded-xl p-8 shadow-2xl max-w-md text-center">
+        <h1 className="text-3xl font-bold mb-3">
+          Meera — English-only CPA Intro
+        </h1>
+        <p className="text-gray-300 mb-6">
+          Click Connect, allow mic, and speak.<br />
+          Meera is brief and tries to schedule a call.
+        </p>
 
-      <div style={{ margin: "1em 0" }}>
-        <button onClick={connect} disabled={status.includes("connected")}>
-          Connect
-        </button>{" "}
-        <button onClick={toggleMic} disabled={!status.includes("connected")}>
-          {micEnabled ? "Mute Mic" : "Unmute Mic"}
-        </button>
+        <div className="flex justify-center gap-4 mb-6">
+          <button
+            onClick={connect}
+            disabled={status.includes("connected")}
+            className={`px-6 py-3 rounded-lg font-semibold transition ${
+              status.includes("connected")
+                ? "bg-green-500/50 cursor-not-allowed"
+                : "bg-green-600 hover:bg-green-700"
+            }`}
+          >
+            Connect
+          </button>
+
+          <button
+            onClick={toggleMic}
+            disabled={!status.includes("connected")}
+            className={`px-6 py-3 rounded-lg font-semibold transition ${
+              status.includes("connected")
+                ? micEnabled
+                  ? "bg-red-600 hover:bg-red-700"
+                  : "bg-yellow-500 hover:bg-yellow-600"
+                : "bg-gray-500/40 cursor-not-allowed"
+            }`}
+          >
+            {micEnabled ? "Mute Mic" : "Unmute Mic"}
+          </button>
+        </div>
+
+        <pre className="text-lg bg-gray-800/40 p-3 rounded-lg">
+          Status: {status}
+        </pre>
+
+        <audio ref={audioRef} autoPlay playsInline className="w-full mt-4" />
       </div>
-
-      <pre>Status: {status}</pre>
-      <audio ref={audioRef} autoPlay playsInline />
     </main>
   );
 }
