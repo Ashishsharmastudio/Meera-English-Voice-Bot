@@ -1,9 +1,13 @@
 # sarvam_stt.py
+# pyright: reportIncompatibleMethodOverride=false
 from __future__ import annotations
 
 import httpx
+import io
+import wave
 from datetime import datetime
 from typing import Optional, AsyncGenerator
+import json
 
 from pipecat.services.stt_service import SegmentedSTTService
 from pipecat.frames.frames import TranscriptionFrame, ErrorFrame, Frame
@@ -38,44 +42,61 @@ class SarvamSegmentedSTTService(SegmentedSTTService):
         # Fixed English (India)
         return "en-IN"
 
-    # IMPORTANT: match base type exactly — the base is an async function
-    # whose *result* is an AsyncGenerator[Frame, None].
+    # This is an async generator function that directly yields frames
     async def run_stt(self, audio: bytes) -> AsyncGenerator[Frame, None]:
-        async def gen() -> AsyncGenerator[Frame, None]:
-            try:
-                headers = {"api-subscription-key": self.api_key}
-                files = {"file": ("segment.wav", audio, "audio/wav")}
-                data = {
-                    "model": self.model,
-                    "language_code": self._lang_code(),
-                    "input_audio_codec": self.input_audio_codec,
-                }
+        print(f"[SARVAM STT] Processing audio segment, size: {len(audio)} bytes")
+        
+        try:
+            headers = {"api-subscription-key": self.api_key}
+            # Create a proper WAV file
+            wav_buffer = io.BytesIO()
+            with wave.open(wav_buffer, 'wb') as wav_file:
+                wav_file.setnchannels(1)  # Mono
+                wav_file.setsampwidth(2)  # 16-bit
+                wav_file.setframerate(self.sample_rate)
+                wav_file.writeframes(audio)
+            wav_buffer.seek(0)
+            
+            files = {"file": ("segment.wav", wav_buffer, "audio/wav")}
+            data = {
+                "model": self.model,
+                "language_code": self._lang_code(),
+                "input_audio_codec": self.input_audio_codec,
+            }
 
-                async with httpx.AsyncClient(timeout=60) as client:
-                    resp = await client.post(
-                        f"{self.base_url}/speech-to-text",
-                        headers=headers,
-                        files=files,
-                        data=data,
-                    )
+            async with httpx.AsyncClient(timeout=60) as client:
+                resp = await client.post(
+                    f"{self.base_url}/speech-to-text",
+                    headers=headers,
+                    files=files,
+                    data=data,
+                )
 
-                if resp.status_code != 200:
-                    # yield an error frame and stop
-                    yield ErrorFrame(f"Sarvam STT {resp.status_code}: {resp.text}", fatal=False)
-                    return
+            print(f"[SARVAM STT] Response status: {resp.status_code}")
+            
+            if resp.status_code != 200:
+                error_msg = f"Sarvam STT {resp.status_code}: {resp.text}"
+                print(f"[SARVAM STT ERROR] {error_msg}")
+                # yield an error frame and stop
+                yield ErrorFrame(error_msg, fatal=False)
+                return
 
-                payload = resp.json()
-                text = (payload.get("transcript") or "").strip()
-                if text:
-                    yield TranscriptionFrame(
-                        text=text,
-                        user_id="user",
-                        timestamp=datetime.utcnow().isoformat(),
-                        language=self.language,
-                        result=payload,
-                    )
-            except Exception as e:
-                yield ErrorFrame(f"Sarvam STT exception: {e}", fatal=False)
-
-        # Return the async generator object (the coroutine result)
-        return gen()
+            payload = resp.json()
+            print(f"[SARVAM STT] Response payload: {json.dumps(payload, indent=2)}")
+            
+            text = (payload.get("transcript") or "").strip()
+            if text:
+                print(f"[SARVAM STT] Transcribed text: '{text}'")
+                yield TranscriptionFrame(
+                    text=text,
+                    user_id="user",
+                    timestamp=datetime.utcnow().isoformat(),
+                    language=self.language,
+                    result=payload,
+                )
+            else:
+                print("[SARVAM STT] No transcription found in response")
+        except Exception as e:
+            error_msg = f"Sarvam STT exception: {e}"
+            print(f"[SARVAM STT EXCEPTION] {error_msg}")
+            yield ErrorFrame(error_msg, fatal=False)

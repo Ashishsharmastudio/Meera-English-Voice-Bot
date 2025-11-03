@@ -7,10 +7,25 @@ import { SmallWebRTCTransport } from "@pipecat-ai/small-webrtc-transport";
 export default function Home() {
   const [status, setStatus] = useState("idle");
   const [micEnabled, setMicEnabled] = useState(true);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const pcClientRef = useRef<any>(null);
+  const speakingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
   const baseUrl = process.env.NEXT_PUBLIC_BACKEND_URL || "http://localhost:8000";
+
+  // Function to show speaking indicator
+  const showSpeakingIndicator = () => {
+    setIsSpeaking(true);
+    // Clear any existing timeout
+    if (speakingTimeoutRef.current) {
+      clearTimeout(speakingTimeoutRef.current);
+    }
+    // Hide indicator after 1 second of no speech
+    speakingTimeoutRef.current = setTimeout(() => {
+      setIsSpeaking(false);
+    }, 1000);
+  };
 
   async function connect() {
     console.clear();
@@ -33,6 +48,10 @@ export default function Home() {
             console.log("[CALLBACK] disconnected");
             setStatus("disconnected");
             pcClientRef.current = null;
+            setIsSpeaking(false);
+            if (speakingTimeoutRef.current) {
+              clearTimeout(speakingTimeoutRef.current);
+            }
           },
           onTrackStarted: (track: MediaStreamTrack, participant: any) => {
             console.log("[CALLBACK] onTrackStarted", track.kind);
@@ -74,6 +93,10 @@ export default function Home() {
       await pcClientRef.current.disconnect();
       pcClientRef.current = null;
       setStatus("disconnected");
+      setIsSpeaking(false);
+      if (speakingTimeoutRef.current) {
+        clearTimeout(speakingTimeoutRef.current);
+      }
     } catch (e: any) {
       console.error("[CLIENT] disconnect error", e);
     }
@@ -104,6 +127,13 @@ export default function Home() {
           Click Connect, allow mic, and speak.<br />
           Meera is brief and tries to schedule a call.
         </p>
+
+        {/* Speaking indicator */}
+        {isSpeaking && (
+          <div className="mb-4 p-3 bg-blue-500/30 rounded-lg animate-pulse">
+            <span className="font-semibold">🎤 Speaking...</span>
+          </div>
+        )}
 
         <div className="flex justify-center gap-4 mb-6">
           <button
